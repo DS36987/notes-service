@@ -261,7 +261,7 @@ function fetchConfig(url, redirectsLeft) {
         for (const [id, l] of Object.entries(cfg.lines || {})) {
           const ub = uuidBytes(l.uuid);
           if (ub && l.path && l.ur_host && l.ur_port) {
-            next[l.path] = { uuidBuf: ub, ur_host: l.ur_host, ur_port: l.ur_port, id };
+            next[l.path] = { uuidBuf: ub, uuid: l.uuid, ur_host: l.ur_host, ur_port: l.ur_port, id };
           }
         }
         if (Object.keys(next).length) {
@@ -291,7 +291,7 @@ if (process.env.CONFIG_JSON) {
     for (const [id, l] of Object.entries(cfg.lines || {})) {
       const ub = uuidBytes(l.uuid);
       if (ub && l.path && l.ur_host && l.ur_port) {
-        next[l.path] = { uuidBuf: ub, ur_host: l.ur_host, ur_port: l.ur_port, id };
+        next[l.path] = { uuidBuf: ub, uuid: l.uuid, ur_host: l.ur_host, ur_port: l.ur_port, id };
       }
     }
     if (Object.keys(next).length) {
@@ -307,6 +307,48 @@ if (process.env.CONFIG_JSON) {
 }
 
 const server = http.createServer((req, res) => {
+  // Clash/Mihomo subscription: /sub/<SUB_TOKEN> returns YAML for all lines.
+  let pathname = '';
+  try { pathname = new URL(req.url, 'http://x').pathname; } catch {}
+  const subToken = process.env.SUB_TOKEN || '';
+  if (subToken && pathname === '/sub/' + subToken) {
+    const host = (req.headers.host || '').split(':')[0];
+    const names = { us: 'US-Seattle-Atlas-Home' };
+    const proxies = Object.entries(LINES).map(([path, l]) => {
+      const name = names[l.id] || ('line-' + l.id);
+      return [
+        `  - name: "${name}"`,
+        '    type: vless',
+        `    server: ${host}`,
+        '    port: 443',
+        `    uuid: ${l.uuid}`,
+        '    network: ws',
+        '    tls: true',
+        `    servername: ${host}`,
+        '    ws-opts:',
+        `      path: ${path}`,
+        '      headers:',
+        `        Host: ${host}`,
+        '    udp: false',
+      ].join('\n');
+    });
+    const first = names[Object.values(LINES)[0]?.id] || 'line';
+    const yaml = [
+      'mixed-port: 7890', 'allow-lan: false', 'mode: rule',
+      'log-level: info', 'ipv6: false',
+      'dns:', '  enable: true', '  enhanced-mode: fake-ip',
+      '  nameserver: [223.5.5.5, 119.29.29.29]',
+      'proxies:', ...proxies,
+      'proxy-groups:', '  - name: PROXY', '    type: select',
+      `    proxies: ["${first}", DIRECT]`,
+      'rules:', '  - GEOIP,CN,DIRECT', '  - MATCH,PROXY', '',
+    ].join('\n');
+    res.writeHead(200, { 'Content-Type': 'text/yaml; charset=utf-8',
+                         'Content-Disposition': 'attachment; filename="us-home.yaml"',
+                         'profile-update-interval': '24' });
+    res.end(yaml);
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end('<!doctype html><title>Notes</title><h1>Notes</h1><p>Personal notes service. Nothing to see here.</p><!-- relay-entry 2026-12-12 degrade+token+probe -->');
 });
