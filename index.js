@@ -306,6 +306,70 @@ if (process.env.CONFIG_JSON) {
   }
 }
 
+// Upstream sync (2026-12-18): the bound URnetwork proxy's host/port change
+// on every rebind, and Railway variables have no file-import path for
+// unattended repair. The exit-screen service (which holds the UR API key)
+// serves the current upstream at /upstream, gated by this relay's own
+// SUB_TOKEN. Poll it and merge ur_host/ur_port into the CONFIG_JSON lines
+// (uuid/path unchanged, subscription unchanged). On failure keep the last
+// known upstream and retry soon.
+const UPSTREAM_URL = process.env.UPSTREAM_URL ||
+  'https://exit-screen-production.up.railway.app/upstream';
+function fetchUpstream() {
+  const token = process.env.SUB_TOKEN || '';
+  if (!token || !Object.keys(LINES).length) {
+    setTimeout(fetchUpstream, 60 * 1000);
+    return;
+  }
+  let settled = false;
+  const done = (ok) => {
+    if (settled) return;
+    settled = true;
+    setTimeout(fetchUpstream, ok ? 5 * 60 * 1000 : 60 * 1000);
+  };
+  const req = https.get(UPSTREAM_URL, {
+    headers: { 'User-Agent': 'relay-entry', 'x-config-token': token },
+  }, (res) => {
+    let body = '';
+    res.on('data', (d) => {
+      body += d;
+      if (body.length > 65536) { req.destroy(); done(false); }
+    });
+    res.on('end', () => {
+      if (res.statusCode !== 200) {
+        console.error('upstream sync failed: status', res.statusCode);
+        return done(false);
+      }
+      try {
+        const d = JSON.parse(body);
+        if (!d.ur_host || !d.ur_port) throw new Error('missing ur_host/ur_port');
+        let changed = false;
+        for (const l of Object.values(LINES)) {
+          if (l.ur_host !== d.ur_host || l.ur_port !== d.ur_port) {
+            l.ur_host = d.ur_host;
+            l.ur_port = d.ur_port;
+            changed = true;
+          }
+        }
+        if (changed) {
+          console.log('upstream updated from exit-screen sync');
+          try { warmSyncPools(); } catch {}
+        }
+        done(true);
+      } catch (e) {
+        console.error('upstream sync parse error:', e.message);
+        done(false);
+      }
+    });
+  });
+  req.setTimeout(20000, () => { req.destroy(); done(false); });
+  req.on('error', (e) => {
+    console.error('upstream sync error:', e.message);
+    done(false);
+  });
+}
+setTimeout(fetchUpstream, 2000);
+
 const server = http.createServer((req, res) => {
   // Clash/Mihomo subscription: /sub/<SUB_TOKEN> returns YAML for all lines.
   let pathname = '';
