@@ -297,7 +297,7 @@ if (process.env.CONFIG_JSON) {
     if (Object.keys(next).length) {
       LINES = next;
       console.log('config loaded from CONFIG_JSON:', Object.keys(next).join(','));
-      warmSyncPools();
+      setTimeout(() => { try { warmSyncPools(); } catch {} }, 1000);
     } else {
       console.error('CONFIG_JSON has no usable lines');
     }
